@@ -123,6 +123,7 @@ function yearStats(year) {
   const mk = () => ({ fc: 0, earned: 0, pre: 0, unrev: 0, lead: 0, billed: 0, actual: 0, done: 0, sched: 0, unsched: 0, free: 0, invest: 0, investCost: 0, blocked: 0 });
   const months = Array.from({ length: 12 }, mk);
   const dims = { type: {}, source: {}, sourceName: {}, project: {} };
+  const detail = Array.from({ length: 12 }, () => ({})); // 各月各專案的金額與來源說明,供點開月份查看
   let undatedRev = 0, undatedDays = 0;
   const thisMonth = today().slice(0, 7);
   const idx = (ym) => (Number(ym.slice(0, 4)) === year ? Number(ym.slice(5, 7)) - 1 : -1);
@@ -137,8 +138,14 @@ function yearStats(year) {
     const add = (ym, key, v) => {
       const i = idx(ym); if (i < 0 || !v) return;
       months[i][key] += v; groups.forEach((g) => (g[key] += v)); touched = true;
+      (detail[i][p.id] ||= { ...mk(), why: [] })[key] += v;
     };
-    const rev = (ym, key, v) => { if (lead) add(ym, 'lead', v); else { add(ym, key, v); add(ym, 'fc', v); } };
+    // why:這筆金額的來源說明,顯示在月份明細
+    const rev = (ym, key, v, why) => {
+      const k = lead ? 'lead' : key;
+      add(ym, k, v); if (!lead) add(ym, 'fc', v);
+      if (v && idx(ym) >= 0) detail[idx(ym)][p.id].why.push([k, v, why]);
+    };
 
     // 收款紀錄
     const byPeriod = {};
@@ -147,7 +154,7 @@ function yearStats(year) {
       if (inc.status !== 'expected') add(when, 'billed', inc.amount);
       if (inc.status === 'received') add(when, 'actual', inc.amount);
       if (inc.period) byPeriod[inc.period] = (byPeriod[inc.period] || 0) + inc.amount;
-      else rev(inc.date, inc.status === 'expected' ? 'pre' : 'earned', inc.amount);
+      else rev(inc.date, inc.status === 'expected' ? 'pre' : 'earned', inc.amount, `收款紀錄 ${md(inc.date)}(${ISTATUS[inc.status]})${inc.note ? ' ' + inc.note : ''}`);
     }
     // 依收款方式推算各月收入
     if (p.billing === 'daily') {
@@ -155,8 +162,9 @@ function yearStats(year) {
       for (const e of ps.es) if (e.billable) (per[e.date.slice(0, 7)] ||= { done: 0, planned: 0 })[e.status === 'done' ? 'done' : 'planned'] += e.days;
       for (const ym of new Set([...Object.keys(per), ...Object.keys(byPeriod)])) {
         const d = per[ym] || { done: 0, planned: 0 };
-        rev(ym, 'earned', ym in byPeriod ? byPeriod[ym] : d.done * p.rate); // 已請款的月份以請款金額為準
-        rev(ym, 'pre', d.planned * p.rate);
+        if (ym in byPeriod) rev(ym, 'earned', byPeriod[ym], `${ym} 月結請款紀錄(完成 ${days(d.done)} 天)`); // 已請款的月份以請款金額為準
+        else rev(ym, 'earned', d.done * p.rate, `已完成 ${days(d.done)} 天 × 日費 ${money(p.rate)}(尚未請款)`);
+        rev(ym, 'pre', d.planned * p.rate, `已排程未完成 ${days(d.planned)} 天 × 日費 ${money(p.rate)}`);
       }
     } else if (p.billing === 'monthly') {
       const span = p.start_date && p.end_date ? monthSpan(p.start_date.slice(0, 7), p.end_date.slice(0, 7)) : [];
@@ -164,15 +172,15 @@ function yearStats(year) {
       const st = {};
       for (const inc of ps.is) if (inc.period) (st[inc.period] ||= { expected: 0, billed: 0 })[inc.status === 'expected' ? 'expected' : 'billed'] += inc.amount;
       for (const ym of new Set([...span, ...Object.keys(st)])) {
-        if (st[ym]) { rev(ym, 'pre', st[ym].expected); rev(ym, 'earned', st[ym].billed); }
-        else rev(ym, 'unrev', p.rate);
+        if (st[ym]) { rev(ym, 'pre', st[ym].expected, `${ym} 月費(已確認,尚未請款)`); rev(ym, 'earned', st[ym].billed, `${ym} 月費(已請款或已收款)`); }
+        else rev(ym, 'unrev', p.rate, `${ym} 月費(尚未確認)`);
       }
     } else {
-      for (const ym in byPeriod) rev(ym, 'earned', byPeriod[ym]);
+      for (const ym in byPeriod) rev(ym, 'earned', byPeriod[ym], `${ym} 的收款紀錄`);
       const restRev = p.est_revenue - ps.billed;
       if (restRev > 0) {
         const anchor = p.end_date || p.start_date;
-        if (anchor) rev(anchor, 'unrev', restRev); else undatedRev += restRev;
+        if (anchor) rev(anchor, 'unrev', restRev, `預估收入 ${money(p.est_revenue)} 中尚未排入收款的餘額(記在專案${p.end_date ? '結束' : '開始'}月)`); else undatedRev += restRev;
       }
     }
     // 人天
@@ -189,7 +197,7 @@ function yearStats(year) {
         for (const ym of span) {
           if (!lead) add(ym, 'unsched', restDays / span.length);
           invest(ym, restDays / span.length);
-          if (p.billing === 'daily') rev(ym, 'unrev', (restDays / span.length) * p.rate);
+          if (p.billing === 'daily') rev(ym, 'unrev', (restDays / span.length) * p.rate, `預估人天尚未排程 ${days(restDays)} 天,平均攤在 ${span.length} 個月 × 日費 ${money(p.rate)}`);
         }
       }
     }
@@ -205,7 +213,7 @@ function yearStats(year) {
     }
   }
   const total = months.reduce((t, m) => { for (const k in m) t[k] += m[k]; return t; }, mk());
-  return { months, total, dims, undatedRev, undatedDays };
+  return { months, total, dims, detail, undatedRev, undatedDays };
 }
 
 // 私人時間:某日被哪些區間涵蓋
@@ -404,6 +412,22 @@ function analysisCard(st) {
     </table></div>` : '<div class="empty">本年度尚無資料</div>'}</div>`;
 }
 
+// 月份明細:該月各專案的金額與來源說明
+const WHY_LABEL = { earned: '已實現', pre: '已排預收', unrev: '未排預估', lead: '洽談中' };
+function dlgMonthDetail(mi) {
+  const st = yearStats(S.year), m = st.months[mi];
+  const rows = Object.entries(st.detail[mi]).map(([pid, d]) => ({ p: proj(Number(pid)), d }))
+    .filter(({ d }) => d.fc || d.lead || d.billed || d.actual || d.done || d.sched || d.unsched)
+    .sort((a, b) => b.d.fc - a.d.fc || b.d.done - a.d.done);
+  openDlg(`<div class="mdetail"><h2>${S.year} 年 ${mi + 1} 月 明細</h2>
+    <div class="sp-f" style="margin:0 0 12px"><span>已實現 <b class="num">${money(m.earned)}</b></span><span>已排預收 <b class="num">${money(m.pre)}</b></span><span>未排預估 <b class="num">${money(m.unrev)}</b></span><span>預估合計 <b class="num">${money(m.fc)}</b></span><span>實收 <b class="num">${money(m.actual)}</b></span></div>
+    ${rows.map(({ p, d }) => `<div class="md-p" style="--c:${tcolor(p.type)}">
+      <div class="md-h"><a href="#/project/${p.id}" data-act="dlg-close">${h(p.name)}</a><span class="badge">${billingLabel(p)}</span><span class="spacer"></span><b class="num">${money(d.fc || d.lead)}</b></div>
+      ${d.why.length ? `<ul>${d.why.map(([k, v, why]) => `<li><span class="badge md-${k}">${WHY_LABEL[k]}</span><span class="num">${money(v)}</span><span class="muted">${h(why)}</span></li>`).join('')}</ul>` : ''}
+      <div class="small muted">${[d.done ? `完成 ${days(d.done)} 天` : '', d.sched ? `已排程 ${days(d.sched)} 天` : '', d.unsched ? `未排程 ${days(d.unsched)} 天` : '', d.free ? `其中義工 ${days(d.free)} 天` : '', d.billed ? `已請款 ${money(d.billed)}` : '', d.actual ? `實收 ${money(d.actual)}` : ''].filter(Boolean).join('・')}</div>
+    </div>`).join('') || '<div class="empty">這個月沒有任何專案的金額或人天</div>'}
+    <div class="dlg-actions"><span class="spacer"></span><button type="button" class="btn" data-act="dlg-close">關閉</button></div></div>`);
+}
 function monthTable(st, capM) {
   const nowIdx = S.year === new Date().getFullYear() ? new Date().getMonth() : -1, T = st.total;
   const row = (label, m, cls, cap) => { const d = Math.round((m.done + m.sched + m.unsched + m.blocked) * 10) / 10; return `<tr class="${cls}"><td>${label}</td>
@@ -412,8 +436,9 @@ function monthTable(st, capM) {
     <td class="num">${days(m.done)}</td><td class="num">${days(m.sched)}</td><td class="num">${days(m.unsched)}</td><td class="num">${m.invest ? days(m.invest) : '—'}</td><td class="num">${m.blocked ? days(m.blocked) : '—'}</td><td class="num${d > cap ? ' bad' : ''}">${d > cap ? '⚠ ' : ''}${pct(d, cap)}</td></tr>`; };
   return `<div class="card"><h2>月統計表</h2><div class="tbl-wrap"><table>
     <tr><th>月份</th><th>已實現</th><th>已排預收</th><th>未排預估</th><th>預估合計</th><th>已請款</th><th>實收</th><th>洽談中</th><th>完成人天</th><th>已排程</th><th>未排程</th><th>其中自有投入</th><th>私人時間</th><th>產能占用</th></tr>
-    ${st.months.map((m, i) => row(`${i + 1} 月`, m, i === nowIdx ? 'now' : '', capM)).join('')}${row('全年', T, 'total', capM * 12)}
+    ${st.months.map((m, i) => row(`<button class="linkbtn" data-act="month-detail" data-m="${i}" title="查看 ${i + 1} 月的金額來源">${i + 1} 月 ›</button>`, m, i === nowIdx ? 'now' : '', capM)).join('')}${row('全年', T, 'total', capM * 12)}
   </table></div>
+  <p class="small" style="margin:8px 0 0">點月份可查看該月每一筆金額來自哪個專案、怎麼算出來的。</p>
   <p class="muted small" style="margin-bottom:0">收入依工作發生的月份歸屬。已實現=已完成工作的價值;已排預收=已排程未完成的人天、已確認的月費與分期的預計收款;未排預估=預估人天或預估收入尚未排入的餘額(含尚未確認的月費);實收=已標記收款的金額。自有投入=不收款的研發等專案人天,計入產能占用,但不列入每人天產值的分母。私人時間=旅遊、家庭等不排工作的平日天數,計入產能占用。</p></div>`;
 }
 
@@ -773,6 +798,7 @@ const ACTS = {
   'dlg-entry': (d) => dlgEntry({ id: Number(d.id) || 0, pid: Number(d.pid) || 0, date: d.date }),
   'dlg-income': (d) => dlgIncome({ id: Number(d.id) || 0, pid: Number(d.pid) || 0 }),
   'dlg-password': dlgPassword,
+  'month-detail': (d) => dlgMonthDetail(Number(d.m)),
   'dlg-block': (d) => dlgBlock({ id: Number(d.id) || 0, date: d.date }),
   'block-del': async (d) => { if (confirm('刪除這段私人時間?')) { await api('DELETE', '/blocks/' + d.id); closeDlg(); await reload(); } },
   'dlg-installments': (d) => dlgInstallments(Number(d.id)),
